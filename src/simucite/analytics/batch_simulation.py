@@ -15,6 +15,7 @@ from simucite.analytics.metrics import (
 from simucite.domain.enums import (
     BuildingCategory,
     CardKind,
+    NeighborhoodOrientation,
     TurnPhase,
 )
 from simucite.domain.models import MasterData
@@ -41,9 +42,22 @@ CSV_COLUMNS = (
 class RandomBot:
     """Minimal reproducible bot using the game's seeded RNG."""
 
-    def __init__(self, engine: GameEngine, state: GameState) -> None:
+    def __init__(
+        self,
+        engine: GameEngine,
+        state: GameState,
+        *,
+        construction_probability: float = 0.95,
+    ) -> None:
+        if not 0 <= construction_probability <= 1:
+            raise ValueError(
+                "La probabilité de construction doit être comprise entre 0 et 1."
+            )
         self.engine = engine
         self.state = state
+        self.construction_probability = construction_probability
+        self._construction_decision_turn: int | None = None
+        self._construction_allowed = True
 
     def play(self, max_turns: int | None = None) -> GameSummary:
         """Play until a terminal result or an optional diagnostic turn limit."""
@@ -83,7 +97,18 @@ class RandomBot:
                     BuildingCategory.INDUSTRIAL,
                 )
             )
-            self.engine.build_neighborhood(state, neighborhood.id, category)
+            orientation = self.engine.random.choice(
+                (
+                    NeighborhoodOrientation.UP,
+                    NeighborhoodOrientation.DOWN,
+                )
+            )
+            self.engine.build_neighborhood(
+                state,
+                neighborhood.id,
+                category,
+                orientation,
+            )
             return
 
         if state.phase is TurnPhase.BUILDING:
@@ -99,6 +124,11 @@ class RandomBot:
                 if state.current_card.kind is CardKind.EVENT:
                     return
                 building_id = state.current_card.id
+                if self._construction_decision_turn != state.turn:
+                    self._construction_decision_turn = state.turn
+                    self._construction_allowed = (
+                        self.engine.random.random() < self.construction_probability
+                    )
                 valid_slots = [
                     address
                     for address in self.engine.valid_building_slots(
@@ -107,10 +137,30 @@ class RandomBot:
                     )
                     if self.engine.can_build(state, building_id, address)
                 ]
-                if valid_slots:
+                if valid_slots and self._construction_allowed:
+                    address = self.engine.random.choice(valid_slots)
+                    free_options = tuple(
+                        option
+                        for option in self.engine.free_cost_options(
+                            state,
+                            building_id,
+                            address.neighborhood_id,
+                        )
+                        if self.engine.can_build(
+                            state,
+                            building_id,
+                            address,
+                            option,
+                        )
+                    )
                     self.engine.build_current_building(
                         state,
-                        self.engine.random.choice(valid_slots),
+                        address,
+                        (
+                            self.engine.random.choice(free_options)
+                            if free_options
+                            else None
+                        ),
                     )
                 else:
                     self.engine.discard_current_building(state)

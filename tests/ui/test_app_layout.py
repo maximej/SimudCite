@@ -17,7 +17,10 @@ from simucite.ui.controller import GameController
 
 def test_board_is_enlarged_without_changing_relative_positions() -> None:
     assert BOARD_SCALE > 1
-    assert _board_position(100, 200) == (150, 300)
+    first = _board_position(100, 200)
+    second = _board_position(110, 220)
+    assert second[0] - first[0] == 10 * BOARD_SCALE
+    assert second[1] - first[1] == 20 * BOARD_SCALE
 
 
 def test_board_category_palette() -> None:
@@ -47,7 +50,12 @@ def test_resource_track_zones_follow_turn_pressure_thresholds() -> None:
     assert _track_zone("crime", 6, settings) == "warning"
     assert _track_zone("crime", 11, settings) == "danger"
     assert _track_zone("pollution", 6, settings) == "warning"
+    assert _track_zone("money", 11, settings) == "warning"
+    assert _track_zone("population", 10, settings) == "benefit"
     assert _track_zone("happiness", 0, settings) == "danger"
+    assert _track_zone("happiness", 1, settings) == "danger"
+    assert _track_zone("employment", 0, settings) == "warning"
+    assert _track_zone("employment", 1, settings) == "warning"
     assert _track_zone("happiness", 6, settings) == "benefit"
     assert _track_zone("employment", 6, settings) == "benefit"
 
@@ -62,4 +70,9 @@ def test_visible_algorithm_rules_include_new_victory_and_crime_bonus() -> None:
 
     assert "à 0, +1 Bonheur" in rules
     assert "plateau complet" in rules
-    assert "42 bâtiments" in rules
+    assert "21 bâtiments" in rules
+    assert "11 maximum" in rules
+    assert "orientation Haut/Bas" in rules
+    assert "bâtiments et quartiers construits" in rules
+    assert "Ces deux bonus sont cumulables" in rules
+    assert "son coût complet devient gratuit" in rules

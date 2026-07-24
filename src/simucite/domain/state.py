@@ -12,17 +12,18 @@ from simucite.domain.enums import (
     ChoiceContext,
     GameOutcome,
     LogAction,
+    NeighborhoodOrientation,
     Resource,
     TurnPhase,
 )
-from simucite.domain.models import CARD_ID_PATTERN
+from simucite.domain.models import CARD_ID_PATTERN, SLOTS_PER_NEIGHBORHOOD
 
 
 class SlotAddress(ImmutableModel):
     """Stable address of one building slot."""
 
     neighborhood_id: str = Field(pattern=CARD_ID_PATTERN)
-    slot_index: int = Field(ge=0, lt=6)
+    slot_index: int = Field(ge=0, lt=SLOTS_PER_NEIGHBORHOOD)
 
 
 class SlotState(BaseModel):
@@ -30,8 +31,8 @@ class SlotState(BaseModel):
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
-    index: int = Field(ge=0, lt=6)
-    adjacent: SlotAddress | None = None
+    index: int = Field(ge=0, lt=SLOTS_PER_NEIGHBORHOOD)
+    facing_neighborhood_ids: tuple[str, ...] = Field(default=(), max_length=2)
     x: int
     y: int
     building_id: str | None = Field(default=None, pattern=CARD_ID_PATTERN)
@@ -44,6 +45,7 @@ class NeighborhoodState(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
     id: str = Field(pattern=CARD_ID_PATTERN)
+    orientation: NeighborhoodOrientation | None = None
     built: bool = False
     category: BuildingCategory | None = None
     slots: list[SlotState]
@@ -51,14 +53,18 @@ class NeighborhoodState(BaseModel):
     @model_validator(mode="after")
     def validate_slots(self) -> NeighborhoodState:
         indexes = [slot.index for slot in self.slots]
-        if sorted(indexes) != list(range(6)):
-            raise ValueError("a neighborhood must contain slots 0 through 5")
-        if len(set(indexes)) != 6:
+        if sorted(indexes) != list(range(SLOTS_PER_NEIGHBORHOOD)):
+            raise ValueError("a neighborhood must contain slots 0 through 2")
+        if len(set(indexes)) != SLOTS_PER_NEIGHBORHOOD:
             raise ValueError("slot indexes must be unique")
         if not self.built and self.category is not None:
             raise ValueError("an unbuilt neighborhood cannot have a category")
+        if not self.built and self.orientation is not None:
+            raise ValueError("an unbuilt neighborhood cannot have an orientation")
         if self.built and self.category is None:
             raise ValueError("a built neighborhood must have a category")
+        if self.built and self.orientation is None:
+            raise ValueError("a built neighborhood must have an orientation")
         return self
 
 
@@ -71,7 +77,11 @@ class ResolutionLogEntry(ImmutableModel):
     message: str = Field(min_length=1)
     source_id: str | None = None
     neighborhood_id: str | None = None
-    slot_index: int | None = Field(default=None, ge=0, lt=6)
+    slot_index: int | None = Field(
+        default=None,
+        ge=0,
+        lt=SLOTS_PER_NEIGHBORHOOD,
+    )
     resource: Resource | None = None
     before: int | None = None
     delta: int | None = None
@@ -98,7 +108,7 @@ class GameState(BaseModel):
 
     model_config = ConfigDict(extra="forbid", validate_assignment=True)
 
-    schema_version: int = Field(default=1, gt=0)
+    schema_version: int = Field(default=2, gt=0)
     seed: int
     turn: int = Field(default=1, gt=0)
     phase: TurnPhase = TurnPhase.NEIGHBORHOOD

@@ -42,7 +42,14 @@ def test_master_workbook_loads_as_immutable_domain_data() -> None:
     assert data.settings.starting_money == 6
     assert data.settings.starting_happiness == 4
     assert data.settings.starting_population == 1
+    assert data.settings.starting_employment == 1
     assert data.settings.resource_max == 20
+    assert data.settings.money_crime_growth_threshold == 10
+    assert data.settings.population_money_bonus_threshold == 10
+    assert data.settings.employment_happiness_bonus_threshold == 10
+    assert data.settings.population_happiness_bonus_threshold == 10
+    assert data.settings.employment_happiness_penalty_threshold == 1
+    assert data.settings.happiness_population_penalty_threshold == 1
     assert not hasattr(data.settings, "max_turns")
     assert len(data.buildings) == 33
     assert sum(building.copies for building in data.buildings) == 72
@@ -52,6 +59,18 @@ def test_master_workbook_loads_as_immutable_domain_data() -> None:
     assert len(data.events) == 18
     assert len(data.objectives) == 12
     assert len(data.neighborhood_slots) == 42
+    assert all(
+        len(slot.facing_neighborhood_ids) <= 2 for slot in data.neighborhood_slots
+    )
+    assert {len(slot.facing_neighborhood_ids) for slot in data.neighborhood_slots} == {
+        0,
+        1,
+        2,
+    }
+    assert {slot.orientation.value for slot in data.neighborhood_slots} == {
+        "up",
+        "down",
+    }
 
     with pytest.raises(ValidationError):
         data.settings.starting_money = 99
@@ -80,43 +99,35 @@ def test_master_workbook_contains_rebalanced_category_profiles() -> None:
         level_rank = rank[building.level]
         if building.category is BuildingCategory.RESIDENTIAL:
             assert building.cost.population == 0
-            if building.level in {
-                BuildingLevel.LEVEL_I,
-                BuildingLevel.LEVEL_II,
-            }:
-                assert building.cost.happiness == level_rank - 1
+            assert building.cost.happiness >= 1
             assert building.immediate.population >= level_rank
+            assert building.immediate.money >= 1
         elif building.category is BuildingCategory.COMMERCIAL:
-            expected_cost = (
-                level_rank
-                if building.level
-                in {
-                    BuildingLevel.LEVEL_I,
-                    BuildingLevel.LEVEL_II,
-                }
-                else level_rank
-            )
-            assert building.cost.employment >= expected_cost
-            if building.level is BuildingLevel.LEVEL_II:
-                assert building.cost.happiness == 1
+            assert building.cost.employment >= level_rank + 1
+            assert building.cost.happiness >= 1
             assert building.immediate.money >= level_rank
-            assert building.immediate.crime >= level_rank
+            assert building.immediate.employment >= 1
         else:
             assert building.category is BuildingCategory.INDUSTRIAL
-            expected_cost = (
-                level_rank
-                if building.level
-                in {
-                    BuildingLevel.LEVEL_I,
-                    BuildingLevel.LEVEL_II,
-                }
-                else level_rank
-            )
-            assert building.cost.employment >= expected_cost
-            if building.level is BuildingLevel.LEVEL_II:
-                assert building.cost.happiness == 1
+            assert building.cost.employment >= level_rank + 1
+            assert building.cost.happiness >= 1
             assert building.immediate.money >= level_rank
-            assert building.immediate.pollution >= level_rank
+            if building.id not in {"ferme", "centre_de_recyclage"}:
+                assert building.immediate.pollution >= level_rank - 1
+
+    environmental = {
+        building.id: building.immediate.pollution
+        for building in standard
+        if building.immediate.pollution < 0
+    }
+    assert environmental == {
+        "pavillon": -1,
+        "logements_sociaux": -1,
+        "cafe": -1,
+        "marche": -1,
+        "ferme": -1,
+        "centre_de_recyclage": -2,
+    }
 
 
 def test_master_workbook_contains_rebalanced_events_and_objectives() -> None:
@@ -129,7 +140,7 @@ def test_master_workbook_contains_rebalanced_events_and_objectives() -> None:
         and option.resource is Resource.MONEY
     ]
     assert money_payments
-    assert min(money_payments) >= 2
+    assert min(money_payments) >= 1
     assert all(
         (
             event.base_penalty.resource in {Resource.POLLUTION, Resource.CRIME}
@@ -143,22 +154,47 @@ def test_master_workbook_contains_rebalanced_events_and_objectives() -> None:
     )
 
     objectives = {objective.id: objective for objective in data.objectives}
-    assert objectives["premier_quartier"].condition.count == 1
-    assert objectives["quartier_modele"].condition.count == 4
+    assert objectives["premier_quartier"].condition.count == 6
+    assert objectives["quartier_modele"].condition.count == 3
+    assert objectives["quartier_modele"].condition.parameter == "2"
+    assert objectives["quartier_modele"].condition.value is None
+    assert objectives["urbaniste"].condition.count == 6
     assert objectives["prosperite"].condition.value == 18
     assert objectives["plein_emploi"].condition.operator.value == "gt"
+    assert objectives["plein_emploi"].condition.value == 15
+    assert objectives["plein_emploi"].condition.count is None
     assert (
         objectives["ville_equilibree"].condition.parameter
-        == "pollution:lte:4,crime:lte:4,money:gte:8,happiness:gte:6"
+        == "pollution:lte:3,crime:lte:3,money:gte:12,happiness:gte:10"
     )
+    assert objectives["ville_equilibree"].condition.count is None
+    assert objectives["metropole"].condition.count is None
+    assert objectives["prosperite"].condition.count is None
+    assert objectives["ville_heureuse"].condition.count is None
+    assert objectives["centre_ville"].condition.count is None
+    assert objectives["quartier_modele"].condition.value is None
+    assert objectives["ville_specialisee"].condition.value == 18
+    assert objectives["economie_florissante"].condition.count == 20
+    assert objectives["grand_projet"].condition.count == 3
 
     events = {event.id: event for event in data.events}
     assert events["recession"].general_effect.amount == -2
-    assert events["recession"].choice_a.amount == -2
-    assert events["crise_du_logement"].choice_a.amount == 3
-    assert events["crise_du_logement"].choice_b.amount == -1
-    assert events["embouteillages"].choice_a.amount == 2
-    assert events["embouteillages"].choice_b.amount == -1
+    assert events["recession"].choice_a.amount == -1
+    assert events["crise_du_logement"].choice_a.amount == 2
+    assert events["crise_du_logement"].choice_b.amount == 0
+    assert events["embouteillages"].choice_a.amount == 1
+    assert events["embouteillages"].choice_b.amount == 0
+
+    uniques = {
+        building.id: building for building in data.buildings if building.is_unique
+    }
+    assert all(building.cost.money <= 8 for building in uniques.values())
+    assert uniques["gare_centrale"].neighbor_effects[0].amount_per_building == 3
+    assert uniques["hopital_metropolitain"].choices[1].amount == -4
+    assert uniques["commissariat_central"].immediate.crime == -6
+    assert uniques["musee_national"].unique_effects[0].parameter == "happiness:2"
+    assert uniques["centrale_nucleaire"].immediate.employment == 5
+    assert uniques["hotel_de_ville"].unique_effects[0].parameter == "5"
 
 
 def test_invalid_event_base_penalty_reports_exact_cell(
@@ -236,19 +272,37 @@ def test_duplicate_card_id_reports_second_row(tmp_path: Path) -> None:
     )
 
 
-def test_non_reciprocal_adjacency_is_rejected(tmp_path: Path) -> None:
+def test_unknown_facing_neighborhood_is_rejected(tmp_path: Path) -> None:
     frames = _workbook_frames()
-    linked_row = frames["Neighborhoods"]["adjacent_neighborhood_id"] != ""
-    index = frames["Neighborhoods"].index[linked_row][0]
-    frames["Neighborhoods"].loc[index, "adjacent_slot_index"] = 5
-    invalid_path = tmp_path / "invalid_adjacency.ods"
+    frames["Neighborhoods"].loc[0, "facing_neighborhood_ids"] = "unknown"
+    invalid_path = tmp_path / "invalid_facing.ods"
     _write_workbook(invalid_path, frames)
 
     with pytest.raises(WorkbookValidationError) as captured:
         load_workbook(invalid_path)
 
     assert any(
-        issue.sheet == "Neighborhoods" and "réciproque" in issue.message
+        issue.sheet == "Neighborhoods"
+        and issue.column == "facing_neighborhood_ids"
+        and issue.value == "unknown"
+        for issue in captured.value.issues
+    )
+
+
+def test_missing_neighborhood_orientation_is_rejected(tmp_path: Path) -> None:
+    frames = _workbook_frames()
+    rows = frames["Neighborhoods"]
+    frames["Neighborhoods"] = rows[
+        ~((rows["neighborhood_id"] == "west") & (rows["orientation"] == "up"))
+    ]
+    invalid_path = tmp_path / "invalid_orientation.ods"
+    _write_workbook(invalid_path, frames)
+
+    with pytest.raises(WorkbookValidationError) as captured:
+        load_workbook(invalid_path)
+
+    assert any(
+        issue.sheet == "Neighborhoods" and issue.column == "orientation"
         for issue in captured.value.issues
     )
 

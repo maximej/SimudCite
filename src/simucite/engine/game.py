@@ -15,6 +15,7 @@ from simucite.domain.enums import (
     GameOutcome,
     LogAction,
     NeighborFilter,
+    NeighborhoodOrientation,
     Resource,
     TurnPhase,
 )
@@ -43,67 +44,81 @@ from simucite.engine.resolver import ResolutionEngine
 class GameEngine:
     """Orchestrate the J2 construction and turn rules."""
 
-    def __init__(self, data: MasterData, seed: int) -> None:
+    def __init__(
+        self,
+        data: MasterData,
+        seed: int,
+        *,
+        objectives_to_win: int | None = None,
+    ) -> None:
         self.data = data
         self.seed = seed
+        self.objectives_to_win = (
+            objectives_to_win
+            if objectives_to_win is not None
+            else data.settings.objectives_to_win
+        )
         self.random = random.Random(seed)
         self.resolver = ResolutionEngine(data.settings)
         self._buildings = {building.id: building for building in data.buildings}
         self._events = {event.id: event for event in data.events}
         self._objectives = {objective.id: objective for objective in data.objectives}
-
-    def new_game(self) -> GameState:
-        """Create a game from validated workbook data."""
-        slots_by_neighborhood: defaultdict[
-            str,
+        self._neighborhood_variants: defaultdict[
+            tuple[str, NeighborhoodOrientation],
             list[NeighborhoodSlotDefinition],
         ] = defaultdict(list)
-        for slot in self.data.neighborhood_slots:
-            slots_by_neighborhood[slot.neighborhood_id].append(slot)
+        for slot in data.neighborhood_slots:
+            self._neighborhood_variants[
+                (slot.neighborhood_id, slot.orientation)
+            ].append(slot)
 
+    def new_game(
+        self,
+        *,
+        initialize_draw_pile: bool = True,
+        initialize_objectives: bool = True,
+    ) -> GameState:
+        """Create a game from validated workbook data."""
+        neighborhood_ids = dict.fromkeys(
+            slot.neighborhood_id for slot in self.data.neighborhood_slots
+        )
         neighborhoods = [
             NeighborhoodState(
                 id=neighborhood_id,
-                slots=[
-                    SlotState(
-                        index=slot.slot_index,
-                        adjacent=(
-                            SlotAddress(
-                                neighborhood_id=slot.adjacent_neighborhood_id,
-                                slot_index=slot.adjacent_slot_index,
-                            )
-                            if slot.adjacent_neighborhood_id is not None
-                            and slot.adjacent_slot_index is not None
-                            else None
-                        ),
-                        x=slot.x,
-                        y=slot.y,
-                    )
-                    for slot in sorted(
-                        definitions,
-                        key=lambda definition: definition.slot_index,
-                    )
-                ],
+                slots=self._slot_states(
+                    self._neighborhood_variants[
+                        (neighborhood_id, NeighborhoodOrientation.UP)
+                    ]
+                ),
             )
-            for neighborhood_id, definitions in slots_by_neighborhood.items()
+            for neighborhood_id in neighborhood_ids
         ]
-        draw_pile = [
-            CardRef(kind=CardKind.BUILDING, id=building.id)
-            for building in self.data.buildings
-            if building.enabled
-            for _ in range(building.copies)
-        ] + [
-            CardRef(kind=CardKind.EVENT, id=event.id)
-            for event in self.data.events
-            if event.enabled
-            for _ in range(event.copies)
-        ]
-        objective_deck = [
-            objective.id
-            for objective in self.data.objectives
-            if objective.enabled
-            for _ in range(objective.copies)
-        ]
+        draw_pile = (
+            [
+                CardRef(kind=CardKind.BUILDING, id=building.id)
+                for building in self.data.buildings
+                if building.enabled
+                for _ in range(building.copies)
+            ]
+            + [
+                CardRef(kind=CardKind.EVENT, id=event.id)
+                for event in self.data.events
+                if event.enabled
+                for _ in range(event.copies)
+            ]
+            if initialize_draw_pile
+            else []
+        )
+        objective_deck = (
+            [
+                objective.id
+                for objective in self.data.objectives
+                if objective.enabled
+                for _ in range(objective.copies)
+            ]
+            if initialize_objectives
+            else []
+        )
         self.random.shuffle(draw_pile)
         self.random.shuffle(objective_deck)
         visible_objectives = [
@@ -129,6 +144,7 @@ class GameEngine:
         state: GameState,
         neighborhood_id: str,
         category: BuildingCategory,
+        orientation: NeighborhoodOrientation = NeighborhoodOrientation.UP,
     ) -> tuple[ResolutionLogEntry, ...]:
         """Build the turn's free neighborhood and enter building phase."""
         log_start = len(state.log)
@@ -136,8 +152,18 @@ class GameEngine:
         neighborhood = self._neighborhood(state, neighborhood_id)
         if neighborhood.built:
             raise GameRuleError("Ce quartier est déjà construit.")
+        definitions = self._neighborhood_variants.get((neighborhood_id, orientation))
+        if not definitions:
+            raise GameRuleError(
+                f"L'orientation {orientation.value} n'est pas définie "
+                f"pour le quartier {neighborhood_id}."
+            )
         updated_neighborhood = NeighborhoodState(
-            **(neighborhood.model_dump() | {"built": True, "category": category})
+            id=neighborhood.id,
+            built=True,
+            category=category,
+            orientation=orientation,
+            slots=self._slot_states(definitions),
         )
         neighborhood_index = state.neighborhoods.index(neighborhood)
         state.neighborhoods[neighborhood_index] = updated_neighborhood
@@ -147,11 +173,29 @@ class GameEngine:
             action=LogAction.NEIGHBORHOOD_BUILT,
             message=(
                 f"Quartier {neighborhood_id} construit gratuitement "
-                f"en catégorie {category.value}."
+                f"en catégorie {category.value}, orientation "
+                f"{orientation.value}."
             ),
             neighborhood_id=neighborhood_id,
         )
         return tuple(state.log[log_start:])
+
+    @staticmethod
+    def _slot_states(
+        definitions: list[NeighborhoodSlotDefinition],
+    ) -> list[SlotState]:
+        return [
+            SlotState(
+                index=slot.slot_index,
+                facing_neighborhood_ids=slot.facing_neighborhood_ids,
+                x=slot.x,
+                y=slot.y,
+            )
+            for slot in sorted(
+                definitions,
+                key=lambda definition: definition.slot_index,
+            )
+        ]
 
     def skip_neighborhood(
         self,
@@ -217,24 +261,19 @@ class GameEngine:
         self,
         state: GameState,
         address: SlotAddress,
+        free_cost_resource: Resource | None = None,
     ) -> tuple[ResolutionLogEntry, ...]:
         """Build the currently drawn building."""
         card = state.current_card
         if card is None or card.kind is not CardKind.BUILDING:
             raise GameRuleError("Aucun bâtiment n’attend d’être construit.")
         log_start = len(state.log)
-        self.build_building(state, card.id, address)
-        building = self._building(card.id)
-        if not building.is_unique:
-            state.discard_pile.append(card)
-            self.resolver.append_log(
-                state,
-                action=LogAction.CARD_DISCARDED,
-                message=(
-                    f"{building.name} retourne dans la défausse après construction."
-                ),
-                source_id=building.id,
-            )
+        self.build_building(
+            state,
+            card.id,
+            address,
+            free_cost_resource=free_cost_resource,
+        )
         state.current_card = None
         return tuple(state.log[log_start:])
 
@@ -310,6 +349,7 @@ class GameEngine:
         state: GameState,
         building_id: str,
         address: SlotAddress,
+        free_cost_resource: Resource | None = None,
     ) -> bool:
         """Return whether placement and payment are currently valid."""
         try:
@@ -317,13 +357,60 @@ class GameEngine:
         except GameRuleError:
             return False
         building = self._building(building_id)
-        return self.resolver.can_pay(
+        free_options = self.free_cost_options(
             state,
-            self._effective_cost(
+            building_id,
+            address.neighborhood_id,
+        )
+        if free_cost_resource is None and free_options:
+            return any(
+                self.resolver.can_pay(
+                    state,
+                    self._effective_cost(
+                        state,
+                        building,
+                        address.neighborhood_id,
+                        option,
+                    ),
+                )
+                for option in free_options
+            )
+        try:
+            effective_cost = self._effective_cost(
                 state,
                 building,
                 address.neighborhood_id,
-            ),
+                free_cost_resource,
+            )
+        except GameRuleError:
+            return False
+        return self.resolver.can_pay(
+            state,
+            effective_cost,
+        )
+
+    def free_cost_options(
+        self,
+        state: GameState,
+        building_id: str,
+        neighborhood_id: str,
+    ) -> tuple[Resource, ...]:
+        """Return costs that can be waived in a matching neighborhood."""
+        building = self._building(building_id)
+        neighborhood = self._neighborhood(state, neighborhood_id)
+        if (
+            building.category
+            not in {
+                BuildingCategory.RESIDENTIAL,
+                BuildingCategory.COMMERCIAL,
+                BuildingCategory.INDUSTRIAL,
+            }
+            or neighborhood.category is not building.category
+        ):
+            return ()
+        cost = self._cost_after_unique_exemptions(state, building)
+        return tuple(
+            resource for resource in Resource if getattr(cost, resource.value) > 0
         )
 
     def build_building(
@@ -331,21 +418,43 @@ class GameEngine:
         state: GameState,
         building_id: str,
         address: SlotAddress,
+        free_cost_resource: Resource | None = None,
     ) -> tuple[ResolutionLogEntry, ...]:
         """Pay, place, and resolve a building except its J3 choices."""
         log_start = len(state.log)
         self._require_phase(state, TurnPhase.BUILDING)
         self._validate_placement(state, building_id, address)
         building = self._building(building_id)
+        free_options = self.free_cost_options(
+            state,
+            building_id,
+            address.neighborhood_id,
+        )
+        if free_options and free_cost_resource is None:
+            raise GameRuleError("Choisissez une variable de coût à rendre gratuite.")
+        effective_cost = self._effective_cost(
+            state,
+            building,
+            address.neighborhood_id,
+            free_cost_resource,
+        )
         self.resolver.pay(
             state,
-            self._effective_cost(
-                state,
-                building,
-                address.neighborhood_id,
-            ),
+            effective_cost,
             source_id=building.id,
         )
+        if free_cost_resource is not None:
+            self.resolver.append_log(
+                state,
+                action=LogAction.COST_WAIVED,
+                message=(
+                    f"Coût en {free_cost_resource.value} annulé dans le "
+                    f"quartier {address.neighborhood_id}."
+                ),
+                source_id=building.id,
+                neighborhood_id=address.neighborhood_id,
+                resource=free_cost_resource,
+            )
 
         neighborhood = self._neighborhood(state, address.neighborhood_id)
         slot = neighborhood.slots[address.slot_index]
@@ -413,13 +522,17 @@ class GameEngine:
         log_start = len(state.log)
         self._require_phase(state, TurnPhase.OBJECTIVES)
         building_count = len(self._built_definitions(state))
-        building_income = building_count // 2
-        if building_income:
+        neighborhood_count = sum(
+            neighborhood.built for neighborhood in state.neighborhoods
+        )
+        income_unit_count = building_count + neighborhood_count
+        pair_income = income_unit_count // 2
+        if pair_income:
             self._change_resource(
                 state,
                 Resource.MONEY,
-                building_income,
-                source_id="turn_income",
+                pair_income,
+                source_id="pair_income",
                 action=LogAction.TURN_INCOME,
             )
         else:
@@ -427,10 +540,24 @@ class GameEngine:
                 state,
                 action=LogAction.TURN_INCOME,
                 message=(
-                    f"Revenu du tour: {building_count} bâtiment(s), "
+                    f"Revenu du tour: {building_count} bâtiment(s) et "
+                    f"{neighborhood_count} quartier(s), "
                     "donc aucune paire complète et 0 Argent."
                 ),
-                source_id="turn_income",
+                source_id="pair_income",
+            )
+        population_income = max(
+            0,
+            state.resources.population
+            - self.data.settings.population_money_bonus_threshold,
+        )
+        if population_income:
+            self._change_resource(
+                state,
+                Resource.MONEY,
+                population_income,
+                source_id="population_income",
+                action=LogAction.TURN_INCOME,
             )
         self._resolve_turn_pressures(state)
         self._resolve_objectives(state)
@@ -458,6 +585,18 @@ class GameEngine:
     def _resolve_turn_pressures(self, state: GameState) -> None:
         """Apply threshold-based social and environmental end-turn effects."""
         settings = self.data.settings
+        money_crime_growth = max(
+            0,
+            state.resources.money - settings.money_crime_growth_threshold,
+        )
+        if money_crime_growth:
+            self._change_resource(
+                state,
+                Resource.CRIME,
+                money_crime_growth,
+                source_id="money_crime_pressure",
+                action=LogAction.TURN_PRESSURE,
+            )
         if state.resources.crime == 0:
             self._change_resource(
                 state,
@@ -502,24 +641,61 @@ class GameEngine:
                 source_id="pollution_happiness_pressure",
                 action=LogAction.TURN_PRESSURE,
             )
-        if state.resources.happiness == 0:
+        if state.resources.employment > settings.employment_happiness_bonus_threshold:
+            self._change_resource(
+                state,
+                Resource.HAPPINESS,
+                1,
+                source_id="employment_happiness_bonus",
+                action=LogAction.TURN_PRESSURE,
+            )
+        if (
+            state.resources.employment
+            <= settings.employment_happiness_penalty_threshold
+        ):
+            self._change_resource(
+                state,
+                Resource.HAPPINESS,
+                -1,
+                source_id="low_employment_pressure",
+                action=LogAction.TURN_PRESSURE,
+            )
+        if state.resources.population >= settings.population_happiness_bonus_threshold:
+            self._change_resource(
+                state,
+                Resource.HAPPINESS,
+                1,
+                source_id="population_happiness_bonus",
+                action=LogAction.TURN_PRESSURE,
+            )
+        if state.resources.happiness <= settings.happiness_population_penalty_threshold:
             self._change_resource(
                 state,
                 Resource.POPULATION,
                 -1,
-                source_id="zero_happiness_pressure",
+                source_id="low_happiness_pressure",
                 action=LogAction.TURN_PRESSURE,
             )
-        if (
+        employment_growth = (
             state.resources.employment > settings.population_growth_employment_threshold
-            or state.resources.happiness
-            > settings.population_growth_happiness_threshold
-        ):
+        )
+        happiness_growth = (
+            state.resources.happiness > settings.population_growth_happiness_threshold
+        )
+        if employment_growth:
             self._change_resource(
                 state,
                 Resource.POPULATION,
                 1,
-                source_id="population_growth",
+                source_id="employment_population_growth",
+                action=LogAction.TURN_PRESSURE,
+            )
+        if happiness_growth:
+            self._change_resource(
+                state,
+                Resource.POPULATION,
+                1,
+                source_id="happiness_population_growth",
                 action=LogAction.TURN_PRESSURE,
             )
 
@@ -673,9 +849,35 @@ class GameEngine:
         state: GameState,
         building: BuildingDefinition,
         neighborhood_id: str,
+        free_cost_resource: Resource | None,
+    ) -> ResourceCost:
+        cost = self._cost_after_unique_exemptions(state, building)
+        free_options = self.free_cost_options(
+            state,
+            building.id,
+            neighborhood_id,
+        )
+        if free_cost_resource is not None and free_cost_resource not in free_options:
+            raise GameRuleError(
+                "Cette variable de coût ne peut pas être rendue gratuite ici."
+            )
+        if free_cost_resource is None:
+            return cost
+        return ResourceCost(
+            **(
+                cost.model_dump()
+                | {
+                    free_cost_resource.value: 0,
+                }
+            )
+        )
+
+    def _cost_after_unique_exemptions(
+        self,
+        state: GameState,
+        building: BuildingDefinition,
     ) -> ResourceCost:
         updates: dict[str, int] = {}
-        cost = building.cost
         active_ids = {
             effect.effect_id for _, effect in self._active_unique_effects(state)
         }
@@ -683,18 +885,7 @@ class GameEngine:
             updates["population"] = 0
         if EffectId.IGNORE_EMPLOYMENT_COST in active_ids:
             updates["employment"] = 0
-        neighborhood = self._neighborhood(state, neighborhood_id)
-        matching_categories = {
-            BuildingCategory.RESIDENTIAL,
-            BuildingCategory.COMMERCIAL,
-            BuildingCategory.INDUSTRIAL,
-        }
-        if (
-            building.category in matching_categories
-            and neighborhood.category is building.category
-        ):
-            updates["money"] = max(0, cost.money - 1)
-        return ResourceCost(**(cost.model_dump() | updates))
+        return ResourceCost(**(building.cost.model_dump() | updates))
 
     @staticmethod
     def _choice_is_payable(
@@ -833,9 +1024,9 @@ class GameEngine:
                 source_id=completed_id,
             )
             self._apply_objective_rewards(state)
-            if len(state.won_objectives) >= self.data.settings.objectives_to_win:
+            if len(state.won_objectives) >= self.objectives_to_win:
                 state.outcome = GameOutcome.VICTORY
-                state.end_reason = "Troisième objectif remporté."
+                state.end_reason = f"{self.objectives_to_win} objectifs remportés."
                 state.phase = TurnPhase.ENDED
                 self.resolver.append_log(
                     state,
@@ -1018,18 +1209,15 @@ class GameEngine:
         if neighborhood.category is not None:
             candidate_categories.append(neighborhood.category)
         placed_slot = neighborhood.slots[address.slot_index]
-        if placed_slot.adjacent is not None:
-            adjacent_neighborhood = self._neighborhood(
-                state,
-                placed_slot.adjacent.neighborhood_id,
-            )
+        for facing_id in placed_slot.facing_neighborhood_ids:
+            facing_neighborhood = self._neighborhood(state, facing_id)
             candidate_categories.extend(
                 self._building(slot.building_id).category
-                for slot in adjacent_neighborhood.slots
+                for slot in facing_neighborhood.slots
                 if slot.building_id is not None
             )
-            if adjacent_neighborhood.category is not None:
-                candidate_categories.append(adjacent_neighborhood.category)
+            if facing_neighborhood.category is not None:
+                candidate_categories.append(facing_neighborhood.category)
         return sum(
             1
             for category in candidate_categories

@@ -36,6 +36,13 @@ class BuildingLevel(StringEnum):
     UNIQUE = "unique"
 
 
+class NeighborhoodOrientation(StringEnum):
+    """Fixed orientation of the three building positions on a neighborhood."""
+
+    UP = "up"
+    DOWN = "down"
+
+
 class NeighborScope(StringEnum):
     """Explicit scopes supported by neighborhood effects."""
 
@@ -113,6 +120,7 @@ class LogAction(StringEnum):
     NEIGHBORHOOD_BUILT = "neighborhood_built"
     NEIGHBORHOOD_SKIPPED = "neighborhood_skipped"
     COST_PAID = "cost_paid"
+    COST_WAIVED = "cost_waived"
     BUILDING_PLACED = "building_placed"
     BUILDING_SKIPPED = "building_skipped"
     RESOURCE_CHANGED = "resource_changed"
@@ -153,3 +161,13 @@ class GameOutcome(StringEnum):
 
     VICTORY = "victory"
     DEFEAT = "defeat"
+
+
+class StrategyProfile(StringEnum):
+    """Deterministic automated-player profiles available for J7."""
+
+    RANDOM = "random"
+    BALANCED = "balanced"
+    PRUDENT = "prudent"
+    GROWTH = "growth"
+    SPECIALIST = "specialist"

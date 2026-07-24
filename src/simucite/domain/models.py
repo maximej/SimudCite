@@ -15,9 +15,15 @@ from simucite.domain.effects import (
     ResourceCost,
     ResourceValues,
 )
-from simucite.domain.enums import BuildingCategory, BuildingLevel
+from simucite.domain.enums import (
+    BuildingCategory,
+    BuildingLevel,
+    NeighborhoodOrientation,
+)
 
 CARD_ID_PATTERN = r"^[a-z][a-z0-9_]*$"
+NEIGHBORHOOD_COUNT = 7
+SLOTS_PER_NEIGHBORHOOD = 3
 
 
 class GameSettings(ImmutableModel):
@@ -34,14 +40,21 @@ class GameSettings(ImmutableModel):
     crime_limit: int = Field(gt=0)
     resource_max: int = Field(gt=0)
     objectives_to_win: int = Field(gt=0)
+    multiplayer_objectives_to_win: int = Field(gt=0)
     population_syncs_employment: bool
     population_cost_syncs_employment: bool
     crime_money_penalty_threshold: int = Field(ge=0)
     crime_happiness_penalty_threshold: int = Field(ge=0)
+    money_crime_growth_threshold: int = Field(ge=0)
     pollution_population_penalty_threshold: int = Field(ge=0)
     pollution_happiness_penalty_threshold: int = Field(ge=0)
+    population_money_bonus_threshold: int = Field(ge=0)
+    population_happiness_bonus_threshold: int = Field(ge=0)
     population_growth_employment_threshold: int = Field(ge=0)
     population_growth_happiness_threshold: int = Field(ge=0)
+    employment_happiness_bonus_threshold: int = Field(ge=0)
+    employment_happiness_penalty_threshold: int = Field(ge=0)
+    happiness_population_penalty_threshold: int = Field(ge=0)
 
     @property
     def starting_resources(self) -> ResourceValues:
@@ -120,30 +133,15 @@ class ObjectiveDefinition(ImmutableModel):
 
 
 class NeighborhoodSlotDefinition(ImmutableModel):
-    """One explicit building slot and its linked neighboring slot."""
+    """One V2 building slot and the neighborhoods it faces."""
 
     neighborhood_id: str = Field(pattern=CARD_ID_PATTERN)
     category: BuildingCategory | None = None
-    slot_index: int = Field(ge=0, lt=6)
-    adjacent_neighborhood_id: str | None = Field(
-        default=None,
-        pattern=CARD_ID_PATTERN,
-    )
-    adjacent_slot_index: int | None = Field(default=None, ge=0, lt=6)
+    orientation: NeighborhoodOrientation
+    slot_index: int = Field(ge=0, lt=SLOTS_PER_NEIGHBORHOOD)
+    facing_neighborhood_ids: tuple[str, ...] = Field(max_length=2)
     x: int
     y: int
-
-    @model_validator(mode="after")
-    def validate_adjacency_pair(self) -> NeighborhoodSlotDefinition:
-        """Require both adjacency fields together."""
-        if (self.adjacent_neighborhood_id is None) != (
-            self.adjacent_slot_index is None
-        ):
-            raise ValueError(
-                "adjacent_neighborhood_id and adjacent_slot_index "
-                "must both be set or both be empty"
-            )
-        return self
 
 
 class MasterData(ImmutableModel):

@@ -32,9 +32,12 @@ from simucite.domain.enums import (
     BuildingCategory,
     BuildingLevel,
     EffectId,
+    NeighborhoodOrientation,
     Resource,
 )
 from simucite.domain.models import (
+    NEIGHBORHOOD_COUNT,
+    SLOTS_PER_NEIGHBORHOOD,
     BuildingDefinition,
     EventDefinition,
     GameSettings,
@@ -403,6 +406,28 @@ def _objective(row: ObjectiveRow) -> ObjectiveDefinition:
     )
 
 
+def _facing_neighborhood_ids(row: NeighborhoodRow) -> tuple[str, ...]:
+    if not row.facing_neighborhood_ids:
+        return ()
+    return tuple(
+        value.strip()
+        for value in row.facing_neighborhood_ids.split(",")
+        if value.strip()
+    )
+
+
+def _neighborhood_slot(row: NeighborhoodRow) -> NeighborhoodSlotDefinition:
+    return NeighborhoodSlotDefinition(
+        neighborhood_id=row.neighborhood_id,
+        category=row.category,
+        orientation=row.orientation,
+        slot_index=row.slot_index,
+        facing_neighborhood_ids=_facing_neighborhood_ids(row),
+        x=row.x,
+        y=row.y,
+    )
+
+
 def _check_duplicate_ids(
     rows: list[tuple[int, BaseModel]],
     *,
@@ -554,28 +579,17 @@ def _check_neighborhoods(
 ) -> None:
     if not rows:
         return
-    slots: dict[tuple[str, int], tuple[int, NeighborhoodRow]] = {}
-    groups: defaultdict[str, set[int]] = defaultdict(set)
+    slots: dict[
+        tuple[str, NeighborhoodOrientation, int],
+        tuple[int, NeighborhoodRow],
+    ] = {}
+    groups: defaultdict[
+        tuple[str, NeighborhoodOrientation],
+        set[int],
+    ] = defaultdict(set)
+    orientations: defaultdict[str, set[NeighborhoodOrientation]] = defaultdict(set)
     for row_number, row in rows:
-        if (row.adjacent_neighborhood_id is None) != (row.adjacent_slot_index is None):
-            missing_column = (
-                "adjacent_neighborhood_id"
-                if row.adjacent_neighborhood_id is None
-                else "adjacent_slot_index"
-            )
-            issues.append(
-                WorkbookValidationIssue(
-                    sheet=SHEET_NEIGHBORHOODS,
-                    row=row_number,
-                    column=missing_column,
-                    value=None,
-                    message=(
-                        "l’identifiant et l’index de l’emplacement adjacent "
-                        "doivent être définis ensemble"
-                    ),
-                )
-            )
-        key = (row.neighborhood_id, row.slot_index)
+        key = (row.neighborhood_id, row.orientation, row.slot_index)
         if key in slots:
             issues.append(
                 WorkbookValidationIssue(
@@ -587,20 +601,22 @@ def _check_neighborhoods(
                 )
             )
         slots[key] = (row_number, row)
-        groups[row.neighborhood_id].add(row.slot_index)
+        groups[(row.neighborhood_id, row.orientation)].add(row.slot_index)
+        orientations[row.neighborhood_id].add(row.orientation)
 
-    if len(groups) != 7:
+    neighborhood_ids = set(orientations)
+    if len(neighborhood_ids) != NEIGHBORHOOD_COUNT:
         issues.append(
             WorkbookValidationIssue(
                 sheet=SHEET_NEIGHBORHOODS,
                 row=1,
                 column="neighborhood_id",
-                value=len(groups),
-                message="exactement 7 quartiers sont requis",
+                value=len(neighborhood_ids),
+                message=f"exactement {NEIGHBORHOOD_COUNT} quartiers sont requis",
             )
         )
-    expected_slots = set(range(6))
-    for neighborhood_id, indexes in groups.items():
+    expected_slots = set(range(SLOTS_PER_NEIGHBORHOOD))
+    for (neighborhood_id, orientation), indexes in groups.items():
         if indexes != expected_slots:
             issues.append(
                 WorkbookValidationIssue(
@@ -609,41 +625,55 @@ def _check_neighborhoods(
                     column="slot_index",
                     value=sorted(indexes),
                     message=(
-                        f"le quartier {neighborhood_id!r} doit contenir "
-                        "les emplacements 0 à 5"
+                        f"le quartier {neighborhood_id!r} orienté "
+                        f"{orientation.value!r} doit contenir "
+                        f"les emplacements 0 à {SLOTS_PER_NEIGHBORHOOD - 1}"
+                    ),
+                )
+            )
+    expected_orientations = set(NeighborhoodOrientation)
+    for neighborhood_id, available_orientations in orientations.items():
+        if available_orientations != expected_orientations:
+            issues.append(
+                WorkbookValidationIssue(
+                    sheet=SHEET_NEIGHBORHOODS,
+                    row=1,
+                    column="orientation",
+                    value=sorted(value.value for value in available_orientations),
+                    message=(
+                        f"le quartier {neighborhood_id!r} doit définir "
+                        "les orientations 'up' et 'down'"
                     ),
                 )
             )
 
     for row_number, row in rows:
-        if row.adjacent_neighborhood_id is None:
-            continue
-        target = (row.adjacent_neighborhood_id, row.adjacent_slot_index)
-        if target not in slots:
+        facing_ids = _facing_neighborhood_ids(row)
+        if len(facing_ids) > 2 or len(set(facing_ids)) != len(facing_ids):
             issues.append(
                 WorkbookValidationIssue(
                     sheet=SHEET_NEIGHBORHOODS,
                     row=row_number,
-                    column="adjacent_neighborhood_id",
-                    value=row.adjacent_neighborhood_id,
-                    message="emplacement adjacent introuvable",
+                    column="facing_neighborhood_ids",
+                    value=row.facing_neighborhood_ids,
+                    message=(
+                        "un emplacement doit faire face à 0, 1 ou 2 quartiers uniques"
+                    ),
                 )
             )
-            continue
-        target_row = slots[target][1]
-        if (
-            target_row.adjacent_neighborhood_id != row.neighborhood_id
-            or target_row.adjacent_slot_index != row.slot_index
-        ):
-            issues.append(
-                WorkbookValidationIssue(
-                    sheet=SHEET_NEIGHBORHOODS,
-                    row=row_number,
-                    column="adjacent_slot_index",
-                    value=row.adjacent_slot_index,
-                    message="la relation de voisinage doit être réciproque",
+        for facing_id in facing_ids:
+            if facing_id == row.neighborhood_id or facing_id not in neighborhood_ids:
+                issues.append(
+                    WorkbookValidationIssue(
+                        sheet=SHEET_NEIGHBORHOODS,
+                        row=row_number,
+                        column="facing_neighborhood_ids",
+                        value=facing_id,
+                        message=(
+                            "quartier faisant face inconnu ou identique à la source"
+                        ),
+                    )
                 )
-            )
 
 
 def load_workbook(path: str | Path) -> MasterData:
@@ -767,7 +797,6 @@ def load_workbook(path: str | Path) -> MasterData:
         events=tuple(_event(row) for _, row in event_rows),
         objectives=tuple(_objective(row) for _, row in objective_rows),
         neighborhood_slots=tuple(
-            NeighborhoodSlotDefinition.model_validate(row.model_dump())
-            for _, row in neighborhood_rows
+            _neighborhood_slot(row) for _, row in neighborhood_rows
         ),
     )

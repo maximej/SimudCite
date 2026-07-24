@@ -56,19 +56,31 @@ def evaluate_condition(
 
     if condition_id is ConditionId.RESOURCE_THRESHOLD:
         resource, operator, value = _threshold_parts(condition)
-        return compare(
+        threshold_met = compare(
             getattr(state.resources, resource.value),
             operator,
             value,
+        )
+        return threshold_met and (
+            condition.count is None or len(buildings) >= condition.count
         )
     if condition_id is ConditionId.RESOURCE_COMPARISON:
         resource, operator = _comparison_parts(condition)
         if condition.other_resource is None:
             raise GameRuleError("La condition doit préciser une seconde ressource.")
-        return compare(
-            getattr(state.resources, resource.value),
+        left = getattr(state.resources, resource.value)
+        resource_comparison = compare(
+            left,
             operator,
             getattr(state.resources, condition.other_resource.value),
+        )
+        threshold_comparison = condition.value is None or compare(
+            left, operator, condition.value
+        )
+        return (
+            resource_comparison
+            and threshold_comparison
+            and (condition.count is None or len(buildings) >= condition.count)
         )
     if condition_id is ConditionId.FULL_NEIGHBORHOOD_COUNT:
         required = _required_count(condition)
@@ -102,37 +114,59 @@ def evaluate_condition(
             )
         }
         actual_pairs = {(building.category, building.level) for building in buildings}
-        return required_pairs <= actual_pairs
+        return required_pairs <= actual_pairs and (
+            condition.count is None or len(buildings) >= condition.count
+        )
     if condition_id is ConditionId.SAME_CATEGORY_IN_NEIGHBORHOOD:
         required = _required_count(condition)
-        return any(
-            max(
-                Counter(
-                    lookup(slot.building_id).category
-                    for slot in neighborhood.slots
-                    if slot.building_id is not None
-                ).values(),
-                default=0,
+        required_neighborhoods = int(condition.parameter or "1")
+        category_neighborhoods_met = (
+            sum(
+                max(
+                    Counter(
+                        lookup(slot.building_id).category
+                        for slot in neighborhood.slots
+                        if slot.building_id is not None
+                    ).values(),
+                    default=0,
+                )
+                >= required
+                for neighborhood in state.neighborhoods
+                if neighborhood.built
             )
-            >= required
-            for neighborhood in state.neighborhoods
-            if neighborhood.built
+            >= required_neighborhoods
+        )
+        return category_neighborhoods_met and (
+            condition.value is None or len(buildings) >= condition.value
         )
     if condition_id is ConditionId.SPECIALIZED_NEIGHBORHOOD_SET:
-        required_categories = {
+        required_categories = tuple(
             BuildingCategory(value)
             for value in _required_parameter(condition).split(",")
-        }
-        actual_categories = {
+        )
+        required_each = condition.count or 1
+        actual_categories = Counter(
             neighborhood.category
             for neighborhood in state.neighborhoods
-            if neighborhood.built and neighborhood.category is not None
-        }
-        return required_categories <= actual_categories
+            if neighborhood.built
+            and neighborhood.category is not None
+            and all(
+                slot.building_id is not None
+                and lookup(slot.building_id).category is neighborhood.category
+                for slot in neighborhood.slots
+            )
+        )
+        categories_met = all(
+            actual_categories[category] >= required_each
+            for category in required_categories
+        )
+        return categories_met and (
+            condition.value is None or len(buildings) >= condition.value
+        )
     if condition_id is ConditionId.BUILDING_COUNT:
         return len(buildings) >= _required_count(condition)
     if condition_id is ConditionId.RESOURCE_PAIR_THRESHOLD:
-        return all(
+        thresholds_met = all(
             compare(
                 getattr(state.resources, resource_name),
                 ComparisonOperator(operator),
@@ -142,6 +176,9 @@ def evaluate_condition(
                 item.split(":", maxsplit=2)
                 for item in _required_parameter(condition).split(",")
             )
+        )
+        return thresholds_met and (
+            condition.count is None or len(buildings) >= condition.count
         )
     if condition_id is ConditionId.UNIQUE_BUILDING_COUNT:
         return sum(

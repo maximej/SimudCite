@@ -10,6 +10,9 @@ from nicegui import app, ui
 from simucite.domain.enums import (
     BuildingCategory,
     GameOutcome,
+    NeighborhoodOrientation,
+    Resource,
+    StrategyProfile,
     TurnPhase,
 )
 from simucite.domain.models import GameSettings
@@ -17,8 +20,8 @@ from simucite.domain.state import SlotAddress
 from simucite.ui.controller import PROJECT_ROOT, GameController
 
 SVG_URL = app.add_static_file(
-    local_file=PROJECT_ROOT / "ArrondissementHexa.svg",
-    url_path="/assets/arrondissement.svg",
+    local_file=PROJECT_ROOT / "ArrondissementHexa_v2.svg",
+    url_path="/assets/arrondissement-v2.svg",
 )
 
 RESOURCE_LABELS = {
@@ -50,9 +53,9 @@ CATEGORY_COLORS = {
     BuildingCategory.UNIQUE: "#64748b",
 }
 
-BOARD_SCALE = 1.5
-BOARD_OFFSET_X = 0.0
-BOARD_OFFSET_Y = 0.0
+BOARD_SCALE = 2.0
+BOARD_OFFSET_X = -171.8
+BOARD_OFFSET_Y = -246.2
 TRACK_MAX = 20
 
 
@@ -69,8 +72,18 @@ def _track_position(value: int) -> int:
 
 def _track_zone(resource: str, score: int, settings: GameSettings) -> str:
     """Return the rule zone displayed behind one resource-track cell."""
-    if resource in {"money", "population"}:
-        return "danger" if score == 0 else "neutral"
+    if resource == "money":
+        if score == 0:
+            return "danger"
+        if score > settings.money_crime_growth_threshold:
+            return "warning"
+        return "neutral"
+    if resource == "population":
+        if score == 0:
+            return "danger"
+        if score >= settings.population_happiness_bonus_threshold:
+            return "benefit"
+        return "neutral"
     if resource == "crime":
         if score == 0:
             return "benefit"
@@ -86,12 +99,14 @@ def _track_zone(resource: str, score: int, settings: GameSettings) -> str:
             return "warning"
         return "neutral"
     if resource == "happiness":
-        if score == 0:
+        if score <= settings.happiness_population_penalty_threshold:
             return "danger"
         if score > settings.population_growth_happiness_threshold:
             return "benefit"
         return "neutral"
     if resource == "employment":
+        if score <= settings.employment_happiness_penalty_threshold:
+            return "warning"
         if score > settings.population_growth_employment_threshold:
             return "benefit"
         return "neutral"
@@ -101,7 +116,10 @@ def _track_zone(resource: str, score: int, settings: GameSettings) -> str:
 def _algorithm_rules(controller: GameController) -> tuple[str, ...]:
     settings = controller.data.settings
     return (
-        "1. Construire gratuitement au maximum un quartier.",
+        (
+            "1. Construire gratuitement au maximum un quartier en choisissant "
+            "sa catégorie et son orientation Haut/Bas."
+        ),
         (
             "2. Tirer jusqu’à "
             f"{settings.max_draws_per_turn} cartes : événement immédiat, "
@@ -112,16 +130,24 @@ def _algorithm_rules(controller: GameController) -> tuple[str, ...]:
             "puis choix A/B payable."
         ),
         (
-            "Pioche : les événements résolus, cartes défaussées et bâtiments "
-            "standards construits rejoignent la défausse, puis sont remélangés "
-            "quand la pioche est vide. Un bâtiment unique construit est retiré."
+            "Pioche : les événements résolus et bâtiments défaussés rejoignent "
+            "la défausse, remélangée quand la pioche est vide. Tout bâtiment "
+            "construit est retiré de la circulation et conservé par le joueur."
         ),
         (
-            "3. Revenu : 1 Argent par paire complète de bâtiments "
-            "(nombre de bâtiments ÷ 2, arrondi inférieur)."
+            "Construction assortie : si la catégorie du bâtiment correspond "
+            "à celle du quartier, choisissez une variable de coût ; son coût "
+            "complet devient gratuit."
         ),
         (
-            "4. Criminalité : à 0, +1 Bonheur ; au-dessus de "
+            "3. Revenu : 1 Argent par paire complète de bâtiments et quartiers "
+            "construits, puis 1 Argent par point de Population au-dessus de "
+            f"{settings.population_money_bonus_threshold}."
+        ),
+        (
+            "4. Argent et Criminalité : chaque point d’Argent au-dessus de "
+            f"{settings.money_crime_growth_threshold} ajoute 1 Criminalité ; "
+            "Criminalité à 0, +1 Bonheur ; au-dessus de "
             f"{settings.crime_happiness_penalty_threshold}, −1 Bonheur ; "
             f"au-dessus de {settings.crime_money_penalty_threshold}, perte "
             "d’Argent égale au dépassement."
@@ -133,22 +159,46 @@ def _algorithm_rules(controller: GameController) -> tuple[str, ...]:
             "−1 Population."
         ),
         (
-            "6. Après ces variations : Bonheur à 0, −1 Population ; Emploi "
-            f"> {settings.population_growth_employment_threshold} ou Bonheur "
-            f"> {settings.population_growth_happiness_threshold}, "
-            "+1 Population."
+            "6. Emploi et Population : Emploi inférieur ou égal à "
+            f"{settings.employment_happiness_penalty_threshold}, −1 Bonheur ; "
+            "au-dessus de "
+            f"{settings.employment_happiness_bonus_threshold}, +1 Bonheur."
+            f" Population à partir de "
+            f"{settings.population_happiness_bonus_threshold}, +1 Bonheur."
         ),
         (
-            "7. Victoire : troisième objectif remporté ou plateau complet "
-            "(42 bâtiments), sans limite artificielle de tours."
+            "7. Après ces variations : Bonheur inférieur ou égal à "
+            f"{settings.happiness_population_penalty_threshold}, −1 Population ; "
+            "Emploi "
+            f"> {settings.population_growth_employment_threshold} donne "
+            "+1 Population et Bonheur "
+            f"> {settings.population_growth_happiness_threshold} donne aussi "
+            "+1 Population. Ces deux bonus sont cumulables."
         ),
         (
-            "8. Défaite : (Pollution ou Criminalité au maximum) et "
+            "8. Victoire : troisième objectif remporté ou plateau complet "
+            "(21 bâtiments), sans limite artificielle de tours."
+        ),
+        (
+            "Multijoueur local : 2 à 4 joueurs alternent leurs tours, partagent "
+            "la pioche, la défausse et les 3 objectifs révélés, mais possèdent "
+            "chacun un arrondissement et des ressources distincts. Un objectif "
+            "remporté est remplacé pour tous. Une victoire personnelle termine "
+            "la partie ; un joueur vaincu est éliminé."
+        ),
+        (
+            "IA J7 : les adversaires peuvent utiliser un profil Aléatoire, "
+            "Équilibré, Prudent, Croissance ou Spécialiste. Chaque décision "
+            "automatique est choisie parmi les seules actions légales."
+        ),
+        (
+            "9. Défaite : (Pollution ou Criminalité au maximum) et "
             "(Argent ou Population à 0), ou événement sans choix payable."
         ),
         (
-            "Voisinage : 5 autres bâtiments locaux + 6 du quartier lié "
-            "+ les 2 tuiles de base, soit 13 maximum."
+            "Voisinage V2 : 2 autres bâtiments locaux + jusqu’à 3 bâtiments "
+            "dans chacun des 2 quartiers faisant face + les 3 tuiles de base, "
+            "soit 11 maximum."
         ),
         "Ressources : chaque piste est bornée de 0 à 20.",
     )
@@ -219,20 +269,26 @@ def game_page() -> None:
           .objective-card { min-width: 250px; max-width: 360px; min-height: 150px; }
           .board-scroll { width: 100%; overflow-x: auto; padding: 8px; }
           .board-canvas {
-            position: relative; width: 1263px; height: 893px; flex: 0 0 auto;
+            position: relative; width: 610px; height: 700px; flex: 0 0 auto;
             overflow: hidden;
             background: white; border: 2px solid #334155; border-radius: 16px;
             box-shadow: 0 8px 24px rgba(15, 23, 42, .14);
           }
           .board-image {
-            position: absolute; inset: 0; width: 1263px; height: 893px;
-            opacity: .55; pointer-events: none;
+            position: absolute; left: -171.8px; top: -246.2px;
+            width: 1683.8px !important; height: 1190.6px !important;
+            max-width: none !important;
+            opacity: 1; pointer-events: none;
           }
           .slot-button {
             position: absolute !important; width: 34px; height: 34px;
             min-width: 34px !important; border-radius: 50% !important;
             padding: 0 !important; font-size: 10px !important;
-            border: 2px solid #1e293b;
+            border: 2px solid #1e293b; z-index: 3;
+          }
+          .slot-mask {
+            position: absolute; width: 46px; height: 46px;
+            border-radius: 50%; background: #000; z-index: 2;
           }
           .slot-valid { box-shadow: 0 0 0 5px rgba(34,197,94,.38); }
           .neighborhood-control {
@@ -262,6 +318,15 @@ def game_page() -> None:
     @ui.refreshable
     def render() -> None:
         state = controller.state
+        free_cost_select = None
+
+        def selected_free_cost(address: SlotAddress) -> Resource | None:
+            options = controller.free_cost_options_at(address)
+            if not options or free_cost_select is None:
+                return None
+            selected = Resource(free_cost_select.value)
+            return selected if selected in options else None
+
         with ui.column().classes("simucite-shell gap-4 p-4"):
             with ui.element("header").classes("game-header"):
                 with ui.row().classes(
@@ -270,6 +335,7 @@ def game_page() -> None:
                     with ui.column().classes("gap-0"):
                         ui.label("SimuCité").classes("text-xl font-bold")
                         ui.label(
+                            f"{controller.multiplayer_label()} · "
                             f"Tour {state.turn} · phase {state.phase.value} · "
                             f"graine {state.seed}"
                         ).classes("text-xs text-slate-600")
@@ -283,11 +349,60 @@ def game_page() -> None:
                             .props("dense outlined")
                             .classes("w-28")
                         )
+                        current_player_count = (
+                            len(controller.multiplayer.state.players)
+                            if controller.multiplayer is not None
+                            else 1
+                        )
+                        player_count_select = (
+                            ui.select(
+                                {
+                                    1: "Solo",
+                                    2: "2 joueurs",
+                                    3: "3 joueurs",
+                                    4: "4 joueurs",
+                                },
+                                label="Mode",
+                                value=current_player_count,
+                            )
+                            .props("dense outlined options-dense")
+                            .classes("w-28")
+                        )
+                        opponent_strategy_select = (
+                            ui.select(
+                                {
+                                    "": "Adversaires humains",
+                                    StrategyProfile.RANDOM.value: "IA aléatoire",
+                                    StrategyProfile.BALANCED.value: "IA équilibrée",
+                                    StrategyProfile.PRUDENT.value: "IA prudente",
+                                    StrategyProfile.GROWTH.value: "IA croissance",
+                                    StrategyProfile.SPECIALIST.value: (
+                                        "IA spécialiste"
+                                    ),
+                                },
+                                label="Adversaires",
+                                value=(
+                                    controller.opponent_strategy.value
+                                    if controller.opponent_strategy is not None
+                                    else ""
+                                ),
+                            )
+                            .props("dense outlined options-dense")
+                            .classes("w-40")
+                        )
                         ui.button(
                             "Nouvelle",
                             icon="restart_alt",
                             on_click=lambda: perform(
-                                lambda: controller.new_game(int(seed_input.value or 0)),
+                                lambda: controller.new_game(
+                                    int(seed_input.value or 0),
+                                    player_count=int(player_count_select.value),
+                                    opponent_strategy=(
+                                        StrategyProfile(opponent_strategy_select.value)
+                                        if opponent_strategy_select.value
+                                        else None
+                                    ),
+                                ),
                                 "Nouvelle partie créée.",
                             ),
                         ).props("dense size=sm").classes("compact-game-button")
@@ -347,6 +462,18 @@ def game_page() -> None:
                         )
                         .props("dense outlined options-dense")
                         .classes("w-40")
+                    )
+                    orientation_select = (
+                        ui.select(
+                            {
+                                NeighborhoodOrientation.UP.value: "Haut",
+                                NeighborhoodOrientation.DOWN.value: "Bas",
+                            },
+                            label="Sens du quartier",
+                            value=NeighborhoodOrientation.UP.value,
+                        )
+                        .props("dense outlined options-dense")
+                        .classes("w-36")
                     )
                     skip_neighborhood = (
                         ui.button(
@@ -447,7 +574,51 @@ def game_page() -> None:
                         f"Défausse {len(state.discard_pile)}"
                     ).classes("text-xs text-slate-600")
 
-            if state.outcome is not None:
+            if controller.multiplayer is not None:
+                match = controller.multiplayer.state
+                with ui.row().classes("secondary-content w-full gap-2 flex-wrap"):
+                    for player in match.players:
+                        buildings = sum(
+                            slot.building_id is not None
+                            for neighborhood in player.game.neighborhoods
+                            for slot in neighborhood.slots
+                        )
+                        status = (
+                            "Éliminé"
+                            if player.eliminated
+                            else (
+                                "Actif"
+                                if player.id == match.active_player.id
+                                else "En attente"
+                            )
+                        )
+                        player_label = ui.label(
+                            f"{player.name} · {status} · "
+                            f"{controller.player_strategy_label(player.id)} · "
+                            f"{buildings} bâtiments · "
+                            f"{len(player.game.won_objectives)}/3 objectifs"
+                        ).classes(
+                            "rounded-lg border border-slate-300 bg-white px-3 py-2"
+                        )
+                        if player.id == match.active_player.id:
+                            player_label.classes("font-bold ring-2 ring-emerald-600")
+
+            if (
+                controller.multiplayer is not None
+                and controller.multiplayer.state.ended
+            ):
+                match = controller.multiplayer.state
+                winner = next(
+                    player
+                    for player in match.players
+                    if player.id == match.winner_player_id
+                )
+                ui.label(
+                    f"VICTOIRE DE {winner.name.upper()} — {match.end_reason}"
+                ).classes(
+                    "w-full rounded-xl bg-slate-900 p-4 text-xl font-bold text-white"
+                )
+            elif state.outcome is not None:
                 outcome_label = (
                     "VICTOIRE" if state.outcome is GameOutcome.VICTORY else "DÉFAITE"
                 )
@@ -494,9 +665,11 @@ def game_page() -> None:
                 for rule in _algorithm_rules(controller):
                     ui.label(rule).classes("text-sm leading-relaxed")
 
-            ui.label("Objectifs visibles").classes(
-                "secondary-content text-xl font-semibold"
-            )
+            ui.label(
+                "Objectifs communs"
+                if controller.multiplayer is not None
+                else "Objectifs visibles"
+            ).classes("secondary-content text-xl font-semibold")
             with ui.row().classes(
                 "secondary-content w-full flex-nowrap gap-3 overflow-x-auto"
             ):
@@ -514,7 +687,7 @@ def game_page() -> None:
                     ui.label("Objectifs remportés").classes("font-bold")
                     ui.label(
                         f"{len(state.won_objectives)} / "
-                        f"{controller.data.settings.objectives_to_win}"
+                        f"{controller.engine.objectives_to_win}"
                     ).classes("text-3xl")
                     for objective_id in state.won_objectives:
                         ui.label(f"✓ {controller.objectives[objective_id].name}")
@@ -533,6 +706,21 @@ def game_page() -> None:
                             'alt="Plan de l’arrondissement">'
                         )
                         for neighborhood in state.neighborhoods:
+                            variant_slots = [
+                                slot
+                                for slot in controller.data.neighborhood_slots
+                                if slot.neighborhood_id == neighborhood.id
+                            ]
+                            masked_positions: set[tuple[int, int]] = set()
+                            for definition in variant_slots:
+                                position = (definition.x, definition.y)
+                                if position in masked_positions:
+                                    continue
+                                masked_positions.add(position)
+                                mask_x, mask_y = _board_position(*position)
+                                ui.element("div").classes("slot-mask").style(
+                                    f"left:{mask_x - 23}px; top:{mask_y - 23}px"
+                                )
                             center_x = sum(slot.x for slot in neighborhood.slots) / len(
                                 neighborhood.slots
                             )
@@ -545,8 +733,16 @@ def game_page() -> None:
                             )
                             if neighborhood.built:
                                 category = neighborhood.category
+                                orientation = neighborhood.orientation
+                                assert category is not None
+                                assert orientation is not None
+                                orientation_arrow = (
+                                    "↑"
+                                    if orientation is NeighborhoodOrientation.UP
+                                    else "↓"
+                                )
                                 ui.badge(
-                                    CATEGORY_LABELS[category],
+                                    f"{CATEGORY_LABELS[category]} {orientation_arrow}",
                                     color=CATEGORY_COLORS[category],
                                 ).classes("neighborhood-control").style(
                                     f"left:{board_center_x}px; top:{board_center_y}px"
@@ -561,6 +757,9 @@ def game_page() -> None:
                                                     neighborhood_id,
                                                     BuildingCategory(
                                                         category_select.value
+                                                    ),
+                                                    NeighborhoodOrientation(
+                                                        orientation_select.value
                                                     ),
                                                 ),
                                                 "Quartier construit.",
@@ -603,7 +802,8 @@ def game_page() -> None:
                                     label,
                                     on_click=lambda selected=address: perform(
                                         lambda: controller.build_current_building(
-                                            selected
+                                            selected,
+                                            selected_free_cost(selected),
                                         ),
                                         "Bâtiment construit.",
                                     ),
@@ -640,11 +840,26 @@ def game_page() -> None:
                                     cost=True,
                                 )
                             ).classes("text-sm font-semibold")
-                            if not current_building.is_unique:
+                            free_cost_options = controller.current_free_cost_options()
+                            if free_cost_options:
                                 ui.label(
-                                    "Remise : -1 Argent dans un quartier "
-                                    "de même catégorie."
+                                    "Quartier assorti : choisissez une variable "
+                                    "dont le coût complet sera annulé."
                                 ).classes("text-xs text-emerald-800")
+                                free_cost_select = (
+                                    ui.select(
+                                        {
+                                            resource.value: RESOURCE_LABELS[
+                                                resource.value
+                                            ]
+                                            for resource in free_cost_options
+                                        },
+                                        label="Coût gratuit",
+                                        value=free_cost_options[0].value,
+                                    )
+                                    .props("dense outlined options-dense")
+                                    .classes("w-full")
+                                )
                             ui.label(
                                 "Effet immédiat : "
                                 + _resource_summary(current_building.immediate)
@@ -805,16 +1020,11 @@ def game_page() -> None:
                     for neighborhood in state.neighborhoods:
                         ui.label(neighborhood.id).classes("font-bold")
                         for slot in neighborhood.slots:
-                            adjacent = (
-                                (
-                                    f"{slot.adjacent.neighborhood_id}:"
-                                    f"{slot.adjacent.slot_index}"
-                                )
-                                if slot.adjacent is not None
-                                else "bord extérieur"
-                            )
+                            facing = ", ".join(slot.facing_neighborhood_ids)
+                            if not facing:
+                                facing = "décor extérieur"
                             ui.label(
-                                f"slot {slot.index} → {adjacent} "
+                                f"slot {slot.index} → {facing} "
                                 f"· bâtiment={slot.building_id or '-'} "
                                 f"· désactivé_jusqu’à={slot.disabled_until_turn}"
                             ).classes("font-mono text-xs")

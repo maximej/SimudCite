@@ -153,6 +153,7 @@ class ResolutionEngine:
         source_id: str | None = None,
         neighborhood_id: str | None = None,
         slot_index: int | None = None,
+        resource: Resource | None = None,
     ) -> ResolutionLogEntry:
         """Append a non-resource resolution step."""
         entry = ResolutionLogEntry(
@@ -163,6 +164,7 @@ class ResolutionEngine:
             source_id=source_id,
             neighborhood_id=neighborhood_id,
             slot_index=slot_index,
+            resource=resource,
         )
         state.log.append(entry)
         return entry

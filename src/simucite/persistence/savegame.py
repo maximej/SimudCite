@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import random
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -12,10 +13,12 @@ from pydantic import Field, ValidationError
 from simucite.domain.effects import ImmutableModel
 from simucite.domain.enums import CardKind
 from simucite.domain.models import MasterData
+from simucite.domain.multiplayer import MultiplayerGameState
 from simucite.domain.state import GameState
 from simucite.engine.game import GameEngine
+from simucite.engine.multiplayer import MultiplayerEngine
 
-SAVE_SCHEMA_VERSION = 1
+SAVE_SCHEMA_VERSION = 2
 
 
 class SaveGameError(ValueError):
@@ -29,6 +32,17 @@ class SaveGameEnvelope(ImmutableModel):
     saved_at: datetime
     workbook_name: str
     state: GameState
+    rng_state: str
+
+
+class MultiplayerSaveEnvelope(ImmutableModel):
+    """Versioned local multiplayer state and shared RNG position."""
+
+    schema_version: int = Field(gt=0)
+    mode: str = "multiplayer"
+    saved_at: datetime
+    workbook_name: str
+    state: MultiplayerGameState
     rng_state: str
 
 
@@ -83,6 +97,62 @@ def load_game(
     except (SyntaxError, ValueError, TypeError) as exc:
         raise SaveGameError("État aléatoire invalide dans la sauvegarde.") from exc
     return engine, envelope.state
+
+
+def save_multiplayer_game(
+    match: MultiplayerEngine,
+    path: str | Path,
+) -> Path:
+    """Atomically save a local multiplayer match."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    envelope = MultiplayerSaveEnvelope(
+        schema_version=SAVE_SCHEMA_VERSION,
+        saved_at=datetime.now(timezone.utc),
+        workbook_name=match.data.source.name,
+        state=match.state,
+        rng_state=repr(match.engine.random.getstate()),
+    )
+    temporary = target.with_suffix(target.suffix + ".tmp")
+    temporary.write_text(envelope.model_dump_json(indent=2), encoding="utf-8")
+    temporary.replace(target)
+    return target
+
+
+def load_multiplayer_game(
+    data: MasterData,
+    path: str | Path,
+) -> MultiplayerEngine:
+    """Validate and restore a local multiplayer match."""
+    source = Path(path)
+    if not source.is_file():
+        raise SaveGameError(f"Sauvegarde introuvable: {source}")
+    try:
+        envelope = MultiplayerSaveEnvelope.model_validate_json(
+            source.read_text(encoding="utf-8")
+        )
+    except (OSError, ValidationError, json.JSONDecodeError) as exc:
+        raise SaveGameError(f"Sauvegarde multijoueur invalide: {exc}") from exc
+    if envelope.schema_version != SAVE_SCHEMA_VERSION:
+        raise SaveGameError(
+            f"Version de sauvegarde {envelope.schema_version} non prise en "
+            f"charge; version attendue: {SAVE_SCHEMA_VERSION}."
+        )
+    for player in envelope.state.players:
+        _validate_references(data, player.game)
+    shared_state = envelope.state.active_player.game.model_copy(
+        update={
+            "draw_pile": envelope.state.draw_pile,
+            "discard_pile": envelope.state.discard_pile,
+        }
+    )
+    _validate_references(data, shared_state)
+    try:
+        rng = random.Random()
+        rng.setstate(ast.literal_eval(envelope.rng_state))
+    except (SyntaxError, ValueError, TypeError) as exc:
+        raise SaveGameError("État aléatoire invalide dans la sauvegarde.") from exc
+    return MultiplayerEngine.restore(data, envelope.state, rng)
 
 
 def _validate_references(data: MasterData, state: GameState) -> None:
