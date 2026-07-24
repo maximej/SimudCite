@@ -11,10 +11,11 @@ from simucite.domain.enums import (
     ConditionId,
     EffectId,
     NeighborFilter,
+    NeighborhoodOrientation,
     NeighborScope,
     Resource,
 )
-from simucite.domain.models import CARD_ID_PATTERN
+from simucite.domain.models import CARD_ID_PATTERN, SLOTS_PER_NEIGHBORHOOD
 
 
 class WorkbookRow(BaseModel):
@@ -139,11 +140,8 @@ class NeighborhoodRow(WorkbookRow):
 
     neighborhood_id: str = Field(pattern=CARD_ID_PATTERN)
     category: BuildingCategory | None = None
-    slot_index: int = Field(ge=0, lt=6)
-    adjacent_neighborhood_id: str | None = Field(
-        default=None,
-        pattern=CARD_ID_PATTERN,
-    )
-    adjacent_slot_index: int | None = Field(default=None, ge=0, lt=6)
+    orientation: NeighborhoodOrientation
+    slot_index: int = Field(ge=0, lt=SLOTS_PER_NEIGHBORHOOD)
+    facing_neighborhood_ids: str | None = None
     x: int
     y: int
